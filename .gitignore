@@ -1,0 +1,34 @@
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+*.egg
+*.log
+
+wandb/
+swanlog/
+.DS_Store
+.vscode/
+.idea/
+
+# Data and logs - don't track
+data/FashionMNIST/
+data/fashion-mnist/
+data/cifar-10-batches-py/
+data/cifar-100-python/
+data/cifar-100-python.tar.gz
+logs/
+
+# Experiment results - keep .pt but don't track configs/logs
+experiment/*/log.txt
+experiment/*/config.txt
+experiment/*/features/
+experiment/*/results/
+
+/test/
+misc/__pycache__/
+loss/__pycache__/
+model/__pycache__/
+unlearning/__pycache__/
+data/__pycache__/
+unlearning/inference_engine copy.py

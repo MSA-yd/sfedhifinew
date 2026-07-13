@@ -1,0 +1,133 @@
+2026-06-14-22:34:49
+
+T: 10
+alpha: 0.1
+tucker: False
+tucker_epochs: 360
+merger_epoch: 1
+all_tucker: None
+model_type: snn
+sn_type: lif
+classic: fedavg
+debug: False
+template: ResNet18
+n_threads: 6
+cpu: False
+n_GPUs: 1
+seed: 1
+gpus: None
+dir_data: ./data
+data_train: cifar100
+data_test: cifar100
+dvs: False
+n_colors: 3
+no_flip: False
+crop: 1
+model: spiking_resnet_flanc
+vgg_type: 16
+download: False
+base: 
+base_p: 
+channel: 1
+resume_from: 
+act: relu
+pretrained: 
+extend: 
+depth: 100
+in_channels: 64
+k: 12
+reduction: 1
+bottleneck: False
+kernel_size: 3
+no_bias: False
+precision: single
+multi: full-256
+n_init: 1
+max_iter: 4500
+symmetry: i
+init_seeds: random
+scale_type: kernel_norm_train
+n_bits: 16
+top: 1
+group_size: 16
+n_group: 1
+k_size1: 3
+k_size2: 3
+inverse_index: False
+transition_group: 6
+basis_size1: 16
+basis_size2: 32
+basis_size3: 64
+n_basis1: 24
+n_basis2: 48
+n_basis3: 84
+vgg_decom_type: all
+basis_size_str: 
+n_basis_str: 
+basis_size: 128
+n_basis: 0.25
+pre_train_optim: .
+unique_basis: False
+loss_orth: False
+split: iid
+reset: False
+test_every: 1000
+test_only: False
+epochs: 800
+resume: 
+batch_size: 32
+linear: 1
+lr: 0.1
+decay: step-300-575
+gamma: 0.1
+optimizer: SGD
+momentum: 0.95
+nesterov: False
+betas: (0.9, 0.999)
+epsilon: 1e-08
+weight_decay: 0.0001
+basis_fraction: 0.125
+net_fraction: 1
+fraction_list: [0.25, 0.5, 0.75, 1.0]
+sync: False
+n_agents: 10
+n_joined: 5
+local_epochs: 2
+loss: 1*TET
+no_loss_orth: False
+lambdaR: 10
+dir_save: ./experiment_retrain
+save: fedavg_cifar100_retrain
+load: 
+print_every: 100
+save_models: False
+compare: 
+project: 
+ckpt_dir: 
+save_partition: 
+unlearn: False
+forget_client: 0
+retain_ratio: 0.8
+forget_class: -1
+unlearn_budget: None
+unlearn_epochs: 10
+unlearn_rounds: 10
+unlearn_lr: 0.001
+unlearn_wd: 0.0001
+surrogate_alpha: 1.0
+eval_unlearned: False
+eval_restored: False
+save_patch: 
+plot_dir: 
+load_patch: 
+unlearn_batch_size: 32
+unlearn_split_seed: 42
+eta: 0.99
+eps: 0.0001
+topk_layer: 4
+surrogate_beta: 2.0
+skip_stage2: False
+skip_stage3: False
+stage_only: None
+unlearn_inference_mode: unlearned
+

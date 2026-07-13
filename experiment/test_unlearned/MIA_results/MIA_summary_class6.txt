@@ -1,0 +1,3 @@
+MIA Results - forget_class=6
+Overall MIA Accuracy: 64.43%  (random baseline: 50.00%)
+n_shadow=3, n_epochs_attack=30

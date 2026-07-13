@@ -1,0 +1,16 @@
+id,sweep,status,forget,protocol,placement,alpha,eta,FA,RA,Global,FA_c6,FA_c8,FA_c9,MIA,ReA,Comp_s,Comm_MB,Active_pct,Sparsity_pct,log
+A1,alpha,completed,6,single,filterbank_core,0.01,0.99,5.80,88.67,80.38,,,,51.57,100.00,684.73,235.9296,2.802257,62.40,A1_A1_cifar10_alpha_fc6_single_filterbank_core_ua0.01_20260712_174213.log
+A2,alpha,completed,6,single,filterbank_core,0.05,0.99,0.00,88.91,80.02,,,,,100.00,688.16,235.9296,2.802257,62.40,A2_A2_cifar10_alpha_fc6_single_filterbank_core_ua0.05_20260712_203729.log
+A3,alpha,completed,6,single,filterbank_core,0.1,0.99,0.00,88.63,79.77,,,,,100.00,691.16,235.9296,2.802257,62.40,A3_A3_cifar10_alpha_fc6_single_filterbank_core_ua0.1_20260712_232931.log
+A4,alpha,completed,6,single,filterbank_core,0.5,0.99,0.00,87.27,78.54,,,,,100.00,697.17,235.9296,2.802257,62.40,A4_A4_cifar10_alpha_fc6_single_filterbank_core_ua0.5_20260713_022153.log
+E1,eta,completed,6,single,filterbank_core,0.05,0.9,0.60,88.19,79.43,,,,,100.00,684.39,235.9296,1.997973,73.19,E1_E1_cifar10_eta_fc6_single_filterbank_core_eta0.9_20260712_174213.log
+E2,eta,completed,6,single,filterbank_core,0.05,0.95,0.40,88.56,79.74,,,,,100.00,688.69,235.9296,2.278199,69.43,E2_E2_cifar10_eta_fc6_single_filterbank_core_eta0.95_20260712_203714.log
+E3,eta,completed,6,single,filterbank_core,0.05,0.99,0.00,88.91,80.02,,,,,100.00,689.74,235.9296,2.802257,62.40,E3_E3_cifar10_eta_fc6_single_filterbank_core_eta0.99_20260712_233025.log
+E4,eta,completed,6,single,filterbank_core,0.05,0.995,0.10,88.41,79.58,,,,,100.00,689.82,235.9296,3.006058,59.67,E4_E4_cifar10_eta_fc6_single_filterbank_core_eta0.995_20260713_022231.log
+P1,placement,completed,6,single,filterbank_core,0.05,0.99,0.00,88.91,80.02,,,,,100.00,695.54,235.9296,2.802257,62.40,P1_P1_cifar10_placement_fc6_single_filterbank_core_20260713_051519.log
+P2,placement,completed,6,single,shallow_fb,0.05,0.99,1.10,87.48,78.84,,,,,100.00,706.70,117.9648,1.326230,63.09,P2_P2_cifar10_placement_fc6_single_shallow_fb_20260713_080859.log
+P3,placement,completed,6,single,deep_fb,0.05,0.99,6.00,88.24,80.02,,,,,100.00,660.75,117.9648,1.375349,61.72,P3_P3_cifar10_placement_fc6_single_deep_fb_20260713_110702.log
+R1,protocols,completed,"6,8",multi_union,filterbank_core,0.05,0.99,0.05,88.78,71.03,,,,N/A,,646.29,235.9296,3.009697,59.62,R1_R1_cifar10_protocols_fc6-8_multi_union_filterbank_core_20260713_051454.log
+R2,protocols,completed,"6,8,9",multi_union,filterbank_core,0.05,0.99,2.97,88.26,62.67,,,,N/A,,599.52,235.9296,3.177105,57.37,R2_R2_cifar10_protocols_fc6-8-9_multi_union_filterbank_core_20260713_070644.log
+R3,protocols,completed,"6,8",patch_composition,filterbank_core,0.05,0.99,0.0,73.6625,58.93000000000001,0.0,0.0,,N/A,,,,7.453277,0.00,R3_R3_cifar10_protocols_fc6-8_patch_composition_filterbank_core_20260713_084801.log
+R4,protocols,running,"6,8,9",patch_composition,filterbank_core,0.05,0.99,1.43,87.66,61.79,,,,N/A,,,,,,R4_R4_cifar10_protocols_fc6-8-9_patch_composition_filterbank_core_20260713_123335.log
