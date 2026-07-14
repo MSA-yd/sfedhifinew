@@ -463,6 +463,12 @@ Pre-trained FL Backbone W_b (frozen)
 
 ## Usage
 
+For the AAAI strong-submission experiment suite, see
+`docs/strong_submission_experiments.md`. It documents the non-overwriting
+`results/<dataset>/<partition>/<method>/<protocol>/scale_<scale>/seed_<seed>/`
+layout, P0 four-GPU scheduler, summary generation, figure generation, CRIA vs
+true MIA, ReA, and communication audit workflow.
+
 ### Running Federated Class Unlearning
 
 ```bash

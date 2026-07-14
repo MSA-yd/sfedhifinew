@@ -463,9 +463,15 @@ def main():
         args.load = args.ckpt_dir
         args.save = ''
     checkpoint = utility.checkpoint(args)
-    if args.ckpt_dir:
-        checkpoint.dir = args.ckpt_dir
     ckpt_model_dir = args.ckpt_dir if args.ckpt_dir else checkpoint.dir
+    if getattr(args, 'run_dir', ''):
+        checkpoint.dir = args.run_dir
+    elif args.ckpt_dir:
+        checkpoint.dir = args.ckpt_dir
+    os.makedirs(checkpoint.dir, exist_ok=True)
+    if getattr(checkpoint, 'log_file', None):
+        checkpoint.log_file.close()
+    checkpoint.log_file = open(os.path.join(checkpoint.dir, 'log.txt'), 'a')
     checkpoint.write_log(str(args))
 
     loader = Data(args)

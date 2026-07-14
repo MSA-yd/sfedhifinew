@@ -9,6 +9,13 @@ The output is a per-layer binary saliency mask S, driven entirely by data.
 import torch
 from spikingjelly.activation_based import functional
 
+from .basis_saliency import (
+    aggregate_fire_rates_to_basis,
+    naive_channel_saliency_mask,
+    random_mask_with_cardinality,
+    top_cumulative_mask,
+)
+
 
 class NeuronFireRateHook:
     """Hook-based fire rate recorder for spiking neurons.
@@ -17,10 +24,11 @@ class NeuronFireRateHook:
     records per-neuron (per-channel) fire rates rather than per-layer scalars.
     """
 
-    def __init__(self, target_neuron_types=None):
+    def __init__(self, target_neuron_types=None, verbose=False):
         if target_neuron_types is None:
             target_neuron_types = ['ifnode', 'lifnode']
         self.target = target_neuron_types
+        self.verbose = verbose
         self.hooks = []
         self.fire_rates = {}          # module_id -> [fr_1, fr_2, ...]
         self._id_to_name = {}         # module_id -> layer_name
@@ -32,9 +40,10 @@ class NeuronFireRateHook:
             if module.__class__.__name__.lower() in self.target:
                 module_id = id(module)
                 self.fire_rates[module_id] = []
-                count = sum(1 for _, m in model.named_modules()
-                        if m.__class__.__name__.lower() in self.target)
-                print(f"[DEBUG] Found {count} spiking neuron modules")
+                if self.verbose:
+                    count = sum(1 for _, m in model.named_modules()
+                            if m.__class__.__name__.lower() in self.target)
+                    print(f"[DEBUG] Found {count} spiking neuron modules")
                 self._id_to_name[module_id] = name
                 hook = module.register_forward_hook(
                     lambda _m, _i, _o, _id=module_id: self._hook_fn(_m, _i, _o, _id)
@@ -45,9 +54,12 @@ class NeuronFireRateHook:
         x = output  # 抓取真实脉冲
         layer_name = self._id_to_name.get(module_id, "Unknown")
         
-        # 🔴 吐真剂：直接统计当前 Batch 产生了多少个脉冲！
-        total_spikes = x.sum().item()
-        print(f"[TRUTH] Layer: {layer_name:10} | Shape: {list(x.shape)} | Total Spikes: {total_spikes}")
+        if self.verbose:
+            total_spikes = x.sum().item()
+            print(
+                f"[FireRate] Layer: {layer_name:10} | "
+                f"Shape: {list(x.shape)} | Total Spikes: {total_spikes}"
+            )
 
         # 下面是严格正确的降维逻辑
         if x.dim() == 5:
@@ -103,7 +115,9 @@ def compute_neuron_fire_rates(model, forget_loader, args, device=None):
         device = next(model.parameters()).device
 
     model.eval()
-    fr_recorder = NeuronFireRateHook()
+    fr_recorder = NeuronFireRateHook(
+        verbose=bool(getattr(args, 'verbose_saliency', False))
+    )
     fr_recorder.subscribe(model)
 
     with torch.no_grad():
@@ -138,37 +152,13 @@ def adaptive_saliency_mask(fr_tensor, eta=0.99, eps=1e-2):
             S_i = 1 means neuron i is significant for D_f
             S_i = 0 means neuron i is immune or insignificant
     """
-    eps = 0.0
-    if fr_tensor.numel() == 0:
-        return torch.tensor([])
-
-    global_mean = fr_tensor.mean().item()
-    if global_mean < eps:
-        return torch.zeros_like(fr_tensor)
-
-    sorted_fr, _ = torch.sort(fr_tensor, descending=True)
-    total_energy = sorted_fr.sum()
-    if total_energy == 0:
-        return torch.zeros_like(fr_tensor)
-
-    cumsum = torch.cumsum(sorted_fr, dim=0)
-    ratio = cumsum / total_energy
-
-    k_idx = (ratio >= eta).nonzero()
-    if k_idx.numel() == 0:
-        k = sorted_fr.numel()
-    else:
-        k = k_idx[0].item() + 1
-
-    tau = sorted_fr[k - 1].item()
-    mask = (fr_tensor >= tau).float()
-    return mask
+    return top_cumulative_mask(fr_tensor, eta=eta, eps=eps)
 
 
 def compute_layer_saliency(model, forget_loader, args, device=None, eta=0.99, eps=0.0):
-    print("\n[DEBUG-STAGE1] Starting compute_layer_saliency...")
+    print("\n[Stage 1] Starting compute_layer_saliency...")
     layer_fr = compute_neuron_fire_rates(model, forget_loader, args, device)
-    print(f"[DEBUG-STAGE1] Hook captured fire rates for: {list(layer_fr.keys())}")
+    print(f"[Stage 1] Hook captured fire rates for: {list(layer_fr.keys())}")
     
     prefix_map = _build_default_prefix_map(model)
     
@@ -182,10 +172,11 @@ def compute_layer_saliency(model, forget_loader, args, device=None, eta=0.99, ep
     
     for neuron_name, fr_tensor in layer_fr.items():
         if neuron_name not in prefix_map:
-            print(f"[DEBUG-STAGE1] ❌ Dropping {neuron_name} (Not found in prefix_map)")
+            print(f"[Stage 1] Dropping {neuron_name} (not mapped to an adapter target)")
             continue
             
         target_layer_name = prefix_map[neuron_name]
+        channel_fr_tensor = fr_tensor
         
         target_param = getattr(base_model, target_layer_name, None)
         
@@ -205,34 +196,80 @@ def compute_layer_saliency(model, forget_loader, args, device=None, eta=0.99, ep
             num_channels = fr_tensor.numel()     # 抓取到的脉冲通道数量 (比如 256)
             
             if num_channels > num_filters and num_channels % num_filters == 0:
-                # 触发了通道复用机制 (比如 256 / 64 = 4 组)
-                group_size = num_channels // num_filters
-                # 重塑为 [4, 64]，并在组维度 (dim=0) 上求和，完美汇总！
-                fr_tensor = fr_tensor.view(group_size, num_filters).sum(dim=0)
-                print(f"[DEBUG-STAGE1] 🔄 Aggregated {num_channels} channels into {num_filters} physical filters.")
+                fr_tensor = aggregate_fire_rates_to_basis(fr_tensor, num_filters)
+                print(
+                    f"[Stage 1] Aggregated {num_channels} logical channels "
+                    f"into {num_filters} physical bases."
+                )
                 
             elif num_channels != num_filters:
-                # 🌟 极其严厉的系统级报错！绝不偷偷截断！
                 raise ValueError(
-                    f"\n🚨 [致命维度错误] 物理维度对齐失败！\n"
-                    f"👉 监听节点: {neuron_name} 抓取到了 {num_channels} 个脉冲通道。\n"
-                    f"👉 目标参数: {target_layer_name} 只有 {num_filters} 个物理滤波器。\n"
-                    f"两者不匹配且无法整除！这通常意味着你的网络结构（如 DecomBlock）发生了改变。\n"
-                    f"请检查模型架构，或者在 saliency.py 中重新定义映射逻辑！"
+                    f"Basis alignment failed: neuron hook {neuron_name} produced "
+                    f"{num_channels} channels, but target {target_layer_name} has "
+                    f"{num_filters} physical bases and the counts are not divisible."
                 )
         
-        # 现在的 fr_tensor 长度完全等同于 target_channels (例如 64)
-        mask = adaptive_saliency_mask(fr_tensor, eta=eta, eps=0.0)
+        mask = _build_mask_for_strategy(
+            args=args,
+            target_layer_name=target_layer_name,
+            basis_fire_rates=fr_tensor,
+            channel_fire_rates=channel_fr_tensor,
+            eta=eta,
+            eps=eps,
+        )
         
         active_count = mask.sum().item()
-        print(f"[DEBUG-STAGE1] ✅ {neuron_name} mapped to {target_layer_name}. Active physical filters: {active_count}/{mask.numel()}")
+        print(
+            f"[Stage 1] {neuron_name} -> {target_layer_name}: "
+            f"active bases {active_count:.0f}/{mask.numel()}"
+        )
         
         if active_count > 0:
             saliency_masks[target_layer_name] = mask
             raw_fire_rates[target_layer_name] = fr_tensor
             
-    print(f"[DEBUG-STAGE1] Final saliency_masks contains {len(saliency_masks)} target layers.\n")
+    print(f"[Stage 1] Final saliency_masks contains {len(saliency_masks)} target layers.\n")
     return saliency_masks, raw_fire_rates
+
+
+def _build_mask_for_strategy(
+    args,
+    target_layer_name,
+    basis_fire_rates,
+    channel_fire_rates,
+    eta,
+    eps,
+):
+    method = getattr(args, 'method', 'spikebypass')
+    mask_strategy = getattr(args, 'mask_strategy', 'local')
+    if method == 'dense_fb_adapter' or mask_strategy == 'dense':
+        return torch.ones_like(basis_fire_rates, dtype=torch.float32)
+
+    spike_mask = adaptive_saliency_mask(basis_fire_rates, eta=eta, eps=eps)
+
+    if method == 'random_mask_adapter' or mask_strategy == 'random':
+        seed_value = getattr(args, 'unlearning_seed', None)
+        if seed_value is None:
+            seed_value = getattr(args, 'seed', 1)
+        seed = int(seed_value)
+        return random_mask_with_cardinality(
+            spike_mask,
+            seed=seed + _stable_layer_seed(target_layer_name),
+        )
+
+    if method == 'naive_channel_saliency' or mask_strategy == 'naive_channel':
+        return naive_channel_saliency_mask(
+            channel_fire_rates,
+            num_basis=basis_fire_rates.numel(),
+            eta=eta,
+            eps=eps,
+        )
+
+    return spike_mask
+
+
+def _stable_layer_seed(layer_name):
+    return sum((idx + 1) * ord(ch) for idx, ch in enumerate(str(layer_name))) % 1000003
 
 def get_neuron_saliency_stats(saliency_masks, raw_fire_rates):
     """Compute summary statistics of the saliency analysis.

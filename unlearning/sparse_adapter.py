@@ -20,6 +20,8 @@ import types
 from spikingjelly.activation_based import layer, neuron, functional, surrogate
 import copy
 
+from .basis_saliency import expand_basis_mask
+
 
 # =============================================================================
 # Runtime Method Override: Optimized conv_basis forward
@@ -133,6 +135,61 @@ def unfreeze_model_backbone(model):
     for param in model.parameters():
         param.requires_grad = True
     return model
+
+
+def assert_backbone_frozen(model):
+    """Assert that all parameters registered on the backbone are frozen."""
+    trainable = [
+        name for name, param in model.named_parameters()
+        if param.requires_grad
+    ]
+    if trainable:
+        raise AssertionError(
+            "Backbone parameters must be frozen during adapter unlearning; "
+            f"trainable parameters found: {trainable[:10]}"
+        )
+
+
+def assert_batchnorm_eval(model):
+    """Assert BatchNorm modules are in eval mode."""
+    bad = [
+        name for name, module in model.named_modules()
+        if 'BatchNorm' in module.__class__.__name__ and module.training
+    ]
+    if bad:
+        raise AssertionError(f"BatchNorm modules must stay eval(): {bad[:10]}")
+
+
+def assert_inactive_gradient_zero(adapters, atol=0.0):
+    """Assert inactive adapter coordinates have exactly zero gradients."""
+    for name, adapter in adapters.items():
+        if not hasattr(adapter, 'Af') or adapter.Af.grad is None:
+            continue
+        mask = expand_basis_mask(adapter._S, adapter.Af).bool()
+        inactive = adapter.Af.grad.detach()[~mask]
+        if inactive.numel() and not torch.allclose(
+            inactive,
+            torch.zeros_like(inactive),
+            atol=atol,
+            rtol=0.0,
+        ):
+            raise AssertionError(f"Inactive adapter gradient is nonzero for {name}.")
+
+
+def assert_inactive_adapter_zero(adapters, atol=0.0):
+    """Assert inactive adapter coordinates remain zero after optimizer steps."""
+    for name, adapter in adapters.items():
+        if not hasattr(adapter, 'Af'):
+            continue
+        mask = expand_basis_mask(adapter._S, adapter.Af).bool()
+        inactive = adapter.Af.detach()[~mask]
+        if inactive.numel() and not torch.allclose(
+            inactive,
+            torch.zeros_like(inactive),
+            atol=atol,
+            rtol=0.0,
+        ):
+            raise AssertionError(f"Inactive adapter parameter is nonzero for {name}.")
 
 
 class AdapterGradientMasker:

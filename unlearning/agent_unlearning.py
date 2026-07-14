@@ -68,6 +68,12 @@ class SFedHIFIUnlearningAgent:
         
         self.unlearning_history = {}
         self.is_unlearned = False
+
+    def _method(self):
+        return getattr(self.args, 'method', 'spikebypass')
+
+    def _is_full_model_ft(self):
+        return self._method() == 'full_model_ft'
     
     def _get_model_for_client(self, client_id, budget=None):
         """Get the appropriate model from the base agent.
@@ -143,6 +149,17 @@ class SFedHIFIUnlearningAgent:
         Returns:
             dict: Stage 1 results {layer_name: {'mask': tensor, 'fr': tensor}}
         """
+        if self._is_full_model_ft():
+            self.saliency_masks = {}
+            self.raw_fire_rates = {}
+            self.param_masks = {}
+            return {
+                'saliency_masks': {},
+                'raw_fire_rates': {},
+                'param_masks': {},
+                'stats': {'total_active_neurons': 0, 'total_neurons': 0, 'layer_details': []},
+            }
+
         model, model_id = self._get_model_for_client(None, budget)
         model.eval()
         
@@ -223,9 +240,24 @@ class SFedHIFIUnlearningAgent:
             dict: {filter_bank_name: FLANCFILTERBankAdapter}
         """
         model, model_id = self._get_model_for_client(None, budget)
+
+        if self._is_full_model_ft():
+            print("[Stage 2] full_model_ft selected: unfreezing full model, no adapter injection.")
+            unfreeze_model_backbone(model)
+            self.filterbank_adapters = {}
+            self._patch_model = model
+            self._patch_model_id = model_id
+            return self.filterbank_adapters
         
         print(f"[Stage 2] Freezing backbone, injecting sparse adapters...")
         freeze_model_backbone(model)
+
+        if not self.param_masks:
+            self.param_masks = self._infer_dense_filterbank_masks(model)
+            print(
+                "[Stage 2] No saliency masks were available; using dense "
+                "filter-bank masks so retain-only clients do not crash."
+            )
 
         # === 替換 run_stage2 裡的 Adapter 生成邏輯 ===
         self.filterbank_adapters = {}
@@ -313,7 +345,7 @@ class SFedHIFIUnlearningAgent:
         Returns:
             dict: Training history with per-epoch forget_acc / retain_acc
         """
-        if not self.filterbank_adapters:
+        if not self.filterbank_adapters and not self._is_full_model_ft():
             raise RuntimeError(
                 "Stage 2 must be run before Stage 3. "
                 "Call run_stage2() first."
@@ -361,7 +393,7 @@ class SFedHIFIUnlearningAgent:
         Sets up the TemporalUnlearningTrainer and calls prepare_model().
         Subsequent rounds only need to call run_stage3_one_epoch().
         """
-        if not self.filterbank_adapters:
+        if not self.filterbank_adapters and not self._is_full_model_ft():
             raise RuntimeError(
                 "Stage 2 must be run before init_stage3(). "
                 "Call run_stage2() first."
@@ -400,9 +432,26 @@ class SFedHIFIUnlearningAgent:
 
     def get_adapters_for_aggregation(self):
         """Return {fb_name: Af_tensor} for FedAvg aggregation."""
+        if self._is_full_model_ft():
+            model = getattr(self, '_patch_model', None)
+            if model is None:
+                return {}
+            return {
+                name: tensor.detach().clone()
+                for name, tensor in model.state_dict().items()
+                if torch.is_tensor(tensor) and torch.is_floating_point(tensor)
+            }
         return {
             fb_name: self.filterbank_adapters[fb_name].Af.data.clone()
             for fb_name in self.filterbank_adapters
+        }
+
+    def get_masks_for_aggregation(self):
+        """Return {fb_name: mask_tensor} for mask-normalized aggregation."""
+        return {
+            fb_name: self.filterbank_adapters[fb_name]._S.detach().clone()
+            for fb_name in self.filterbank_adapters
+            if hasattr(self.filterbank_adapters[fb_name], '_S')
         }
 
     def inject_aggregated_af(self, aggregated_per_fb):
@@ -413,6 +462,17 @@ class SFedHIFIUnlearningAgent:
         Args:
             aggregated_per_fb: {fb_name: avg_Af_tensor}
         """
+        if self._is_full_model_ft():
+            model = getattr(self, '_patch_model', None)
+            if model is None:
+                return
+            state = model.state_dict()
+            for name, tensor in aggregated_per_fb.items():
+                if name in state:
+                    state[name] = tensor.to(state[name].device)
+            model.load_state_dict(state, strict=False)
+            return
+
         for fb_name, avg_af in aggregated_per_fb.items():
             if fb_name in self.filterbank_adapters:
                 adapter = self.filterbank_adapters[fb_name]
@@ -423,6 +483,24 @@ class SFedHIFIUnlearningAgent:
                 print(f"  [DEBUG inject_agg] {fb_name}: "
                       f"_backup_fb norm AFTER={adapter._backup_fb.norm().item():.6f}, "
                       f"Af norm AFTER={adapter.Af.norm().item():.6f}")
+
+    def _infer_dense_filterbank_masks(self, model):
+        placement = getattr(self.args, 'adapter_placement', 'filterbank_core')
+        aliases = {'original': 'filterbank_core', 'shallow': 'shallow_fb', 'deep': 'deep_fb'}
+        placement = aliases.get(placement, placement)
+        base_model = model
+        while hasattr(base_model, 'module') or hasattr(base_model, 'model'):
+            base_model = getattr(base_model, 'module', getattr(base_model, 'model', base_model))
+        masks = {}
+        for name, param in base_model.named_parameters():
+            if 'filter_bank' not in name:
+                continue
+            if placement == 'shallow_fb' and not name.endswith('filter_bank_1'):
+                continue
+            if placement == 'deep_fb' and not name.endswith('filter_bank_2'):
+                continue
+            masks[name] = torch.ones(param.shape[0], device=param.device)
+        return masks
 
     def eval_stage3(self, retain_loader, forget_loader):
         """Evaluate current adapter on D_f and D_r. Returns (forget_acc, retain_acc)."""

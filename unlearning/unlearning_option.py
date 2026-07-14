@@ -30,12 +30,45 @@ def get_unlearning_parser():
                                'e.g. "6,8,9". Overrides --forget_class when set.')
     ul_group.add_argument('--delete_protocol', type=str, default='single',
                           choices=['single', 'multi_union', 'sequential_training',
-                                   'patch_composition', 'both'],
+                                   'sequential', 'patch_composition', 'both'],
                           help='Deletion request protocol. single uses --forget_class; '
                                'multi_union trains one patch on the union D_f; '
                                'sequential_training continues the same patch across '
                                'ordered requests; patch_composition trains independent '
                                'single-class patches and composes them.')
+    ul_group.add_argument('--method', type=str, default='spikebypass',
+                          choices=['spikebypass', 'full_model_ft', 'dense_fb_adapter',
+                                   'random_mask_adapter', 'naive_channel_saliency',
+                                   'local_mask_fedavg', 'mask_normalized_fedavg',
+                                   'consensus_mask_fedavg'],
+                          help='Unlearning method/baseline to run.')
+    ul_group.add_argument('--mask_strategy', type=str, default='local',
+                          choices=['local', 'consensus', 'random', 'dense',
+                                   'naive_channel', 'basis_aligned'],
+                          help='Saliency/mask construction strategy.')
+    ul_group.add_argument('--aggregation', type=str, default='vanilla',
+                          choices=['vanilla', 'mask_normalized'],
+                          help='Federated adapter aggregation rule.')
+    ul_group.add_argument('--objective', type=str, default='combined',
+                          choices=['retain_only', 'forget_only', 'combined'],
+                          help='Unlearning objective ablation.')
+    ul_group.add_argument('--protocol', type=str, default='single',
+                          choices=['single', 'multi_union', 'sequential',
+                                   'sequential_training', 'patch_composition'],
+                          help='Strong-submission protocol alias; runners mirror this to delete_protocol.')
+    ul_group.add_argument('--model_scale', type=float, default=1.0,
+                          choices=[0.25, 0.5, 0.75, 1.0],
+                          help='Model scale selected for strong-submission sweeps.')
+    ul_group.add_argument('--unlearning_seed', type=int, default=None,
+                          help='Seed controlling only unlearning-stage randomness.')
+    ul_group.add_argument('--results_root', type=str, default='results',
+                          help='Root directory for unified strong-submission outputs.')
+    ul_group.add_argument('--run_dir', type=str, default='',
+                          help='Concrete output directory for one strong-submission run.')
+    ul_group.add_argument('--skip_strict_unlearning_asserts', action='store_true',
+                          help='Disable expensive unlearning invariant assertions.')
+    ul_group.add_argument('--verbose_saliency', action='store_true',
+                          help='Print per-layer fire-rate hook diagnostics.')
     ul_group.add_argument('--composition_rule', type=str, default='sum',
                           choices=['sum', 'mean', 'scaled_sum'],
                           help='Patch composition rule for future composition experiments.')

@@ -20,6 +20,13 @@ import torch.nn.functional as F
 from spikingjelly.activation_based import functional, surrogate
 from tqdm import tqdm
 
+from .sparse_adapter import (
+    assert_backbone_frozen,
+    assert_batchnorm_eval,
+    assert_inactive_adapter_zero,
+    assert_inactive_gradient_zero,
+)
+
 
 class TETLossUnlearning(nn.Module):
     """Temporal Efficient Training loss for the unlearning phase.
@@ -143,22 +150,31 @@ class TemporalUnlearningTrainer:
         self.device = device or next(model.parameters()).device
         self.surrogate_beta = surrogate_beta
         self.unlearn_alpha = unlearn_alpha
+        self.method = getattr(args, 'method', 'spikebypass')
+        self.objective = getattr(args, 'objective', 'combined')
+        self.strict_asserts = not bool(
+            getattr(args, 'skip_strict_unlearning_asserts', False)
+        )
         
         self.adapters = adapters or {}
         self.param_masks = param_masks or {}
         
         trainable_params = []
-        # FLANCFILTERBankAdapter is stored in self.adapters (Python dict),
-        # NOT as a sub-module of the model, so model.named_parameters()
-        # will never find the adapter's Af parameter.
-        # Fix: extract trainable params directly from the adapter dict.
-        for fb_name, adapter in self.adapters.items():
-            if hasattr(adapter, 'Af'):
-                adapter.Af.requires_grad = True
-                trainable_params.append(adapter.Af)
-            if hasattr(adapter, 'adapter_current'):
-                adapter.adapter_current.requires_grad = True
-                trainable_params.append(adapter.adapter_current)
+        if self.method == 'full_model_ft':
+            for _, param in model.named_parameters():
+                param.requires_grad = True
+                trainable_params.append(param)
+        else:
+            # FLANCFILTERBankAdapter is stored in self.adapters (Python dict),
+            # NOT as a sub-module of the model, so model.named_parameters()
+            # will never find the adapter's Af parameter.
+            for fb_name, adapter in self.adapters.items():
+                if hasattr(adapter, 'Af'):
+                    adapter.Af.requires_grad = True
+                    trainable_params.append(adapter.Af)
+                if hasattr(adapter, 'adapter_current'):
+                    adapter.adapter_current.requires_grad = True
+                    trainable_params.append(adapter.adapter_current)
         
         if not trainable_params:
             raise ValueError(
@@ -172,9 +188,12 @@ class TemporalUnlearningTrainer:
             print(f"  [{i}] id={id(p)}, shape={tuple(p.shape)}, "
                   f"requires_grad={p.requires_grad}, grad={p.grad}")
         
-        # Freeze all backbone parameters (they should already be frozen, but be explicit)
-        for name, param in model.named_parameters():
-            param.requires_grad = False
+        if self.method != 'full_model_ft':
+            # Freeze all backbone parameters. Adapter parameters live outside model.
+            for name, param in model.named_parameters():
+                param.requires_grad = False
+            if self.strict_asserts:
+                assert_backbone_frozen(model)
         
         self.optimizer = torch.optim.Adam(
             trainable_params,
@@ -198,13 +217,18 @@ class TemporalUnlearningTrainer:
     def rebuild_optimizer(self):
         """Rebuild optimizer over the current adapter Parameters."""
         trainable_params = []
-        for _, adapter in self.adapters.items():
-            if hasattr(adapter, 'Af'):
-                adapter.Af.requires_grad = True
-                trainable_params.append(adapter.Af)
-            if hasattr(adapter, 'adapter_current'):
-                adapter.adapter_current.requires_grad = True
-                trainable_params.append(adapter.adapter_current)
+        if self.method == 'full_model_ft':
+            for _, param in self.model.named_parameters():
+                param.requires_grad = True
+                trainable_params.append(param)
+        else:
+            for _, adapter in self.adapters.items():
+                if hasattr(adapter, 'Af'):
+                    adapter.Af.requires_grad = True
+                    trainable_params.append(adapter.Af)
+                if hasattr(adapter, 'adapter_current'):
+                    adapter.adapter_current.requires_grad = True
+                    trainable_params.append(adapter.adapter_current)
         if not trainable_params:
             raise ValueError("No trainable adapter parameters found.")
         self.optimizer = torch.optim.Adam(
@@ -260,12 +284,51 @@ class TemporalUnlearningTrainer:
             # 兼容 SpikingJelly 和原生 PyTorch 的各種 BatchNorm
             if 'BatchNorm' in module.__class__.__name__:
                 module.eval()
+
+    def _snapshot_bn_stats(self):
+        stats = {}
+        for name, module in self.model.named_modules():
+            if 'BatchNorm' not in module.__class__.__name__:
+                continue
+            item = {}
+            if hasattr(module, 'running_mean') and module.running_mean is not None:
+                item['running_mean'] = module.running_mean.detach().clone()
+            if hasattr(module, 'running_var') and module.running_var is not None:
+                item['running_var'] = module.running_var.detach().clone()
+            if hasattr(module, 'num_batches_tracked') and module.num_batches_tracked is not None:
+                item['num_batches_tracked'] = module.num_batches_tracked.detach().clone()
+            stats[name] = item
+        return stats
+
+    def _assert_bn_stats_unchanged(self, before):
+        for name, item in before.items():
+            module = dict(self.model.named_modules())[name]
+            for key, old_value in item.items():
+                new_value = getattr(module, key)
+                if not torch.equal(old_value.to(new_value.device), new_value.detach()):
+                    raise AssertionError(f"BatchNorm statistic changed during unlearning: {name}.{key}")
+
+    def _combine_losses(self, loss_retain, loss_forget, has_df):
+        objective = self.objective
+        if not has_df and objective == 'forget_only':
+            objective = 'retain_only'
+        if objective == 'retain_only':
+            return loss_retain
+        if objective == 'forget_only':
+            return self.unlearn_alpha * loss_forget
+        if objective == 'combined':
+            return loss_retain + self.unlearn_alpha * loss_forget
+        raise ValueError(f"Unknown objective: {self.objective}")
     
     def prepare_model(self):
         """Configure model for unlearning training."""
         self._set_train_but_lock_bn() # 🌟 替換了原本的 self.model.train()
         self._configure_soft_reset(self.model)
         self._configure_surrogate_gradient(self.model)
+        if self.strict_asserts:
+            assert_batchnorm_eval(self.model)
+            if self.method != 'full_model_ft':
+                assert_backbone_frozen(self.model)
         
         if self.gradient_masker is not None:
             self.gradient_masker.apply_gradient_masks()
@@ -288,6 +351,7 @@ class TemporalUnlearningTrainer:
         T = getattr(self.args, 'T', 10)
 
         has_df = forget_loader is not None and len(forget_loader) > 0
+        bn_snapshot = self._snapshot_bn_stats() if self.strict_asserts else None
         if has_df:
             forget_iter = iter(forget_loader)
         else:
@@ -300,8 +364,11 @@ class TemporalUnlearningTrainer:
 
             self.optimizer.zero_grad()
 
+            functional.reset_net(self.model)
             functional.set_step_mode(self.model, 'm')
             outputs_r = self.model(img_r)
+            if outputs_r.size(-1) <= int(label_r.max().item()):
+                raise AssertionError("Model output dimension no longer covers retain labels.")
             loss_retain = self.loss_fn(outputs_r, label_r)
 
             if has_df:
@@ -316,16 +383,17 @@ class TemporalUnlearningTrainer:
                 label_f = label_f.to(self.device)
 
                 outputs_f = self.model(img_f)
+                if outputs_f.size(-1) <= int(label_f.max().item()):
+                    raise AssertionError("Model output dimension no longer covers forget labels.")
                 outputs_f_mean = outputs_f.mean(0) if outputs_f.dim() == 3 else outputs_f
                 probs_f = F.softmax(outputs_f_mean, dim=1)
                 target_probs = probs_f.gather(1, label_f.unsqueeze(1))
                 loss_forget = torch.mean(target_probs)
                 functional.reset_net(self.model)
             else:
-                loss_forget = 0.0
+                loss_forget = torch.zeros((), device=self.device, dtype=loss_retain.dtype)
 
-            alpha = self.unlearn_alpha
-            total_loss = loss_retain + alpha * loss_forget
+            total_loss = self._combine_losses(loss_retain, loss_forget, has_df)
 
             if not total_loss.requires_grad:
                 adapter_debug = []
@@ -344,10 +412,15 @@ class TemporalUnlearningTrainer:
 
             total_loss.backward()
 
+            if self.strict_asserts and self.method != 'full_model_ft':
+                assert_inactive_gradient_zero(self.adapters)
+
             if self.gradient_masker is not None:
                 self.gradient_masker.apply_gradient_masks()
 
             self.optimizer.step()
+            if self.strict_asserts and self.method != 'full_model_ft':
+                assert_inactive_adapter_zero(self.adapters)
             functional.reset_net(self.model)
 
             tracker.update(outputs_r.detach(), label_r, total_loss)
@@ -356,6 +429,9 @@ class TemporalUnlearningTrainer:
                 'loss': f'{tracker.avg_loss:.4f}',
                 'acc': f'{tracker.accuracy:.1f}%'
             })
+
+        if self.strict_asserts and bn_snapshot is not None:
+            self._assert_bn_stats_unchanged(bn_snapshot)
 
         return {
             'loss': tracker.avg_loss,

@@ -16,7 +16,9 @@ from torch.utils.data import Subset, DataLoader
 from tqdm import tqdm
 from spikingjelly.activation_based import functional
 
+from .aggregation import mask_normalized_fedavg, vanilla_fedavg
 from .agent_unlearning import SFedHIFIUnlearningAgent
+from .basis_saliency import validate_forget_classes
 
 
 def parse_forget_classes(args, fallback=None):
@@ -34,13 +36,19 @@ def parse_forget_classes(args, fallback=None):
         else:
             classes = [int(fallback)]
 
-    seen = set()
-    deduped = []
-    for cls in classes:
-        if cls not in seen:
-            deduped.append(cls)
-            seen.add(cls)
-    return deduped
+    num_classes = getattr(args, 'num_classes', None)
+    data_train = str(getattr(args, 'data_train', '')).lower()
+    if num_classes is None and 'cifar100' in data_train:
+        num_classes = 100
+    elif num_classes is None and data_train:
+        num_classes = 10
+    return validate_forget_classes(classes, num_classes=num_classes)
+
+
+def normalize_delete_protocol(protocol):
+    if protocol == 'sequential':
+        return 'sequential_training'
+    return protocol
 
 
 def sync_forget_class_args(args, forget_classes):
@@ -646,31 +654,34 @@ class UnlearningTrainer:
         Only A^f (sparse patch) is aggregated. Filter banks M are NEVER touched.
         All clients participate (attack + pure-defense) to prevent Over-scrubbing.
         """
+        aggregation = getattr(self.args, 'aggregation', 'vanilla')
+        method = getattr(self.args, 'method', 'spikebypass')
+        if method == 'mask_normalized_fedavg':
+            aggregation = 'mask_normalized'
         aggregated = {}  # {scale: {fb_name: avg_Af_tensor}}
 
         for scale, client_ids in budget_record.items():
-            adapters_here = [
-                client_adapters_dict[cid]
-                for cid in client_ids
-                if cid in client_adapters_dict
-            ]
-            if not adapters_here:
+            ids = [cid for cid in client_ids if cid in client_adapters_dict]
+            if not ids:
                 continue
-
-            fb_names = list(adapters_here[0].keys())
-            for fb_name in fb_names:
-                af_tensors = []
-                for adpt in adapters_here:
-                    if fb_name in adpt:
-                        val = adpt[fb_name]
-                        # Support both tensor directly (new) or adapter object (legacy)
-                        if isinstance(val, torch.Tensor):
-                            af_tensors.append(val)
-                        elif hasattr(val, 'Af'):
-                            af_tensors.append(val.Af.data)
-                if af_tensors:
-                    avg_af = torch.mean(torch.stack(af_tensors), dim=0)
-                    aggregated.setdefault(scale, {})[fb_name] = avg_af
+            if aggregation == 'mask_normalized' and method != 'full_model_ft':
+                client_masks = {
+                    cid: self.ul_agents[cid].get_masks_for_aggregation()
+                    for cid in ids
+                    if cid in self.ul_agents
+                }
+                aggregated[scale] = mask_normalized_fedavg(
+                    client_adapters_dict,
+                    client_masks,
+                    client_ids=ids,
+                )
+            elif aggregation == 'vanilla':
+                aggregated[scale] = vanilla_fedavg(
+                    client_adapters_dict,
+                    client_ids=ids,
+                )
+            else:
+                raise ValueError(f"Unknown aggregation: {aggregation}")
 
         return aggregated
 
@@ -864,6 +875,18 @@ class UnlearningTrainer:
         registered on the tester model. The hook then applies Af * S during inference.
         """
         print(f"\n  [DEBUG distribute] tester model_list IDs: {[id(m) for m in tester.model_list]}")
+        if getattr(self.args, 'method', 'spikebypass') == 'full_model_ft':
+            for scale, state_update in aggregated.items():
+                model_id = tester.budget_to_model(scale)
+                model = tester.model_list[model_id]
+                state = model.state_dict()
+                for name, tensor in state_update.items():
+                    if name in state:
+                        state[name] = tensor.to(state[name].device)
+                model.load_state_dict(state, strict=False)
+                print(f"  [Distribute] full_model_ft state loaded for scale={scale}")
+            return
+
         for scale, fb_dict in aggregated.items():
             model_id = tester.budget_to_model(scale)
             model = tester.model_list[model_id]
@@ -1203,7 +1226,7 @@ class UnlearningTrainer:
     def federated_delete_requests(self, forget_classes=None):
         """Run single-class or multi-class deletion through one interface."""
         classes = parse_forget_classes(self.args, fallback=forget_classes)
-        protocol = getattr(self.args, 'delete_protocol', 'single')
+        protocol = normalize_delete_protocol(getattr(self.args, 'delete_protocol', 'single'))
         if not classes:
             raise ValueError(
                 "No forget class specified. Use --forget_class 6 or "

@@ -249,12 +249,45 @@ parser.add_argument('--forget_classes', type=str, default='',
                          'e.g. "6,8,9". Overrides --forget_class when set.')
 parser.add_argument('--delete_protocol', type=str, default='single',
                     choices=['single', 'multi_union', 'sequential_training',
-                             'patch_composition', 'both'],
+                             'sequential', 'patch_composition', 'both'],
                     help='Deletion request protocol. single uses --forget_class; '
                          'multi_union trains one patch on the union D_f; '
                          'sequential_training continues the same patch across '
                          'ordered requests; patch_composition trains independent '
                          'single-class patches and composes them.')
+parser.add_argument('--method', type=str, default='spikebypass',
+                    choices=['spikebypass', 'full_model_ft', 'dense_fb_adapter',
+                             'random_mask_adapter', 'naive_channel_saliency',
+                             'local_mask_fedavg', 'mask_normalized_fedavg',
+                             'consensus_mask_fedavg'],
+                    help='Unlearning method/baseline to run.')
+parser.add_argument('--mask_strategy', type=str, default='local',
+                    choices=['local', 'consensus', 'random', 'dense',
+                             'naive_channel', 'basis_aligned'],
+                    help='Saliency/mask construction strategy.')
+parser.add_argument('--aggregation', type=str, default='vanilla',
+                    choices=['vanilla', 'mask_normalized'],
+                    help='Federated adapter aggregation rule.')
+parser.add_argument('--objective', type=str, default='combined',
+                    choices=['retain_only', 'forget_only', 'combined'],
+                    help='Unlearning objective ablation.')
+parser.add_argument('--protocol', type=str, default='single',
+                    choices=['single', 'multi_union', 'sequential',
+                             'sequential_training', 'patch_composition'],
+                    help='Strong-submission protocol alias; mirrored to delete_protocol by runners.')
+parser.add_argument('--model_scale', type=float, default=1.0,
+                    choices=[0.25, 0.5, 0.75, 1.0],
+                    help='Model scale selected for strong-submission sweeps.')
+parser.add_argument('--unlearning_seed', type=int, default=None,
+                    help='Seed controlling only unlearning-stage randomness.')
+parser.add_argument('--results_root', type=str, default='results',
+                    help='Root directory for unified strong-submission outputs.')
+parser.add_argument('--run_dir', type=str, default='',
+                    help='Concrete output directory for one strong-submission run.')
+parser.add_argument('--skip_strict_unlearning_asserts', action='store_true',
+                    help='Disable expensive unlearning invariant assertions.')
+parser.add_argument('--verbose_saliency', action='store_true',
+                    help='Print per-layer fire-rate hook diagnostics.')
 parser.add_argument('--composition_rule', type=str, default='sum',
                     choices=['sum', 'mean', 'scaled_sum'],
                     help='Patch composition rule for future composition experiments.')
@@ -365,6 +398,27 @@ if args.fraction_list:
     fracts = args.fraction_list.split(',')
     fracts = [float(f) for f in fracts]
     args.fraction_list = fracts
+
+if getattr(args, 'unlearning_seed', None) is None:
+    args.unlearning_seed = args.seed
+
+if getattr(args, 'protocol', 'single') != 'single':
+    args.delete_protocol = args.protocol
+
+if args.delete_protocol == 'sequential':
+    args.delete_protocol = 'sequential_training'
+
+if args.method == 'dense_fb_adapter':
+    args.mask_strategy = 'dense'
+elif args.method == 'random_mask_adapter':
+    args.mask_strategy = 'random'
+elif args.method == 'naive_channel_saliency':
+    args.mask_strategy = 'naive_channel'
+elif args.method == 'mask_normalized_fedavg':
+    args.aggregation = 'mask_normalized'
+elif args.method == 'consensus_mask_fedavg':
+    args.mask_strategy = 'consensus'
+    args.aggregation = 'vanilla'
 
 if args.tucker_epochs == None:
     args.tucker_epochs = int(np.round(0.45 * args.epochs))
